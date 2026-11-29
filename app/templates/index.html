@@ -1,3 +1,7 @@
+{%- set av = availability.transformer -%}
+{%- set lang_ok = {"en": av.en, "bn": av.bn, "both": av.en and av.bn} -%}
+{%- set default_lang = "both" if lang_ok.both else ("en" if av.en else ("bn" if av.bn else "both")) -%}
+{%- set model_ok = {"transformer": availability.transformer.en or availability.transformer.bn, "lstm": availability.lstm.en or availability.lstm.bn} -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -5,122 +9,179 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Bilingual Image Caption Generation</title>
   <meta name="description" content="Describe any photo in English and Bangla.">
-  <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#F4F0E8" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#1B1A17" media="(prefers-color-scheme: dark)">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Bilingual Image Caption Generation">
+  <meta property="og:description" content="Describe any photo in English and Bangla.">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#F0EEE6">
   <link rel="icon" href="{{ url_for('static', filename='favicon.svg') }}" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500&family=Newsreader:opsz,wght@6..72,400&family=Noto+Serif+Bengali:wght@400&display=swap">
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Bengali:wght@400;500&display=swap&text=%E0%A6%AC%E0%A6%BE%E0%A6%82%E0%A6%B2%E0%A6%BE">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+Bengali:wght@500;600&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&family=Tiro+Bangla&display=swap">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
   <script type="module" src="{{ url_for('static', filename='js/app.js') }}"></script>
 </head>
 <body>
-  <div class="page">
-    <header class="masthead">
-      <h1>Bilingual Image Caption Generation</h1>
-      <p class="subtitle">Describe any photo in English and <span lang="bn">বাংলা</span>.</p>
-    </header>
+<div class="wrap">
 
-    <main class="layout">
-      <div class="col col-photo">
-        <div class="stage" id="stage" data-state="empty">
-          <div class="dropzone" id="dropzone">
-            <button type="button" class="button-secondary" id="pick">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4.5 4.5M12 4l4.5 4.5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
-              <span>Upload photo</span>
+  <header class="top">
+    <a class="brand" href="#top">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M7 20h10M9 9.5h6"/></svg>
+      Bilingual Captions
+    </a>
+    <nav class="nav" aria-label="Page">
+      <a href="#how">How it works</a>
+      {% if metrics %}<a href="#results">Results</a>{% endif %}
+      <a class="pill" href="#try">Try it</a>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <h1><strong>Describe any photo in English and <span lang="bn">বাংলা</span>.</strong> <span class="s">A pretrained ResNet-50 looks at the picture, and a Transformer or LSTM decoder writes one sentence about it, word by word.</span></h1>
+    </section>
+
+    <section class="tool" id="try" aria-label="Caption a photo">
+      <div class="col-photo">
+        <div class="photo" id="photo" data-state="empty">
+          <div class="drop" id="dropzone">
+            <button type="button" class="pill-btn" id="pick">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5V4.5m0 0-4 4m4-4 4 4M4.5 14.5v3a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3"/></svg>
+              Upload photo
             </button>
           </div>
-          <figure class="frame" id="frame" hidden>
-            <img id="photo" alt="">
-            <canvas id="heat" aria-hidden="true"></canvas>
-          </figure>
+          <img id="img" alt="" hidden>
+          <canvas id="heat" aria-hidden="true"></canvas>
+          <p class="no-preview" id="no-preview" hidden>Preview not available for this file.</p>
+          <button type="button" class="replace" id="replace" hidden>Replace</button>
           <input type="file" id="file" accept="image/*" class="visually-hidden" tabindex="-1" aria-hidden="true">
         </div>
-        <div class="photo-actions" id="photo-actions" hidden>
-          <button type="button" class="link" id="replace">Replace</button>
-        </div>
-
         {% if samples %}
-        <section class="samples" aria-labelledby="samples-label">
-          <h2 class="label" id="samples-label">Or try a sample</h2>
-          <ul class="sample-row">
+        <div class="samples">
+          <p class="label" id="samples-label">Or try a sample</p>
+          <div class="thumbs" role="group" aria-labelledby="samples-label">
             {% for s in samples %}
-            <li>
-              <button type="button" class="sample" data-id="{{ s.id }}" data-url="{{ s.url }}" data-alt="{{ s.alt }}" aria-label="{{ s.alt }}" aria-pressed="false">
-                <img src="{{ s.url }}" alt="" loading="lazy" decoding="async" width="72" height="72">
-              </button>
-            </li>
+            <button type="button" data-id="{{ s.id }}" data-url="{{ s.url }}" data-alt="{{ s.alt }}" aria-label="{{ s.alt }}" aria-pressed="false"><img src="{{ s.url }}" alt="" width="64" height="64" loading="lazy" decoding="async"></button>
             {% endfor %}
-          </ul>
-        </section>
+          </div>
+        </div>
         {% endif %}
       </div>
 
-      <div class="col col-side">
-        <form class="controls" id="controls" novalidate>
-          <fieldset class="field">
-            <legend class="label">Language</legend>
-            <div class="seg">
-              <input type="radio" name="lang" id="lang-en" value="en">
+      <div class="controls">
+        <form class="fields" id="controls" novalidate>
+          <div class="field">
+            <p class="label" id="l-lang">Language</p>
+            <div class="seg seg-3" role="radiogroup" aria-labelledby="l-lang">
+              <span class="thumb" aria-hidden="true"></span>
+              <input type="radio" name="lang" id="lang-en" value="en"{% if default_lang == "en" %} checked{% endif %}{% if not lang_ok.en %} disabled{% endif %}>
               <label for="lang-en">English<span class="soon">soon</span></label>
-              <input type="radio" name="lang" id="lang-bn" value="bn">
+              <input type="radio" name="lang" id="lang-bn" value="bn"{% if default_lang == "bn" %} checked{% endif %}{% if not lang_ok.bn %} disabled{% endif %}>
               <label for="lang-bn"><span lang="bn">বাংলা</span><span class="soon">soon</span></label>
-              <input type="radio" name="lang" id="lang-both" value="both" checked>
+              <input type="radio" name="lang" id="lang-both" value="both"{% if default_lang == "both" %} checked{% endif %}{% if not lang_ok.both %} disabled{% endif %}>
               <label for="lang-both">Both<span class="soon">soon</span></label>
             </div>
-          </fieldset>
-          <fieldset class="field">
-            <legend class="label">Model</legend>
-            <div class="seg">
-              <input type="radio" name="model" id="model-transformer" value="transformer" checked>
+          </div>
+          <div class="field">
+            <p class="label" id="l-model">Model</p>
+            <div class="seg seg-2" role="radiogroup" aria-labelledby="l-model">
+              <span class="thumb" aria-hidden="true"></span>
+              <input type="radio" name="model" id="model-transformer" value="transformer" checked{% if not model_ok.transformer %} disabled{% endif %}>
               <label for="model-transformer">Transformer<span class="soon">soon</span></label>
-              <input type="radio" name="model" id="model-lstm" value="lstm">
+              <input type="radio" name="model" id="model-lstm" value="lstm"{% if not model_ok.lstm %} disabled{% endif %}>
               <label for="model-lstm">LSTM<span class="soon">soon</span></label>
             </div>
-          </fieldset>
+          </div>
         </form>
 
         <div class="action" id="action">
-          <button type="submit" form="controls" class="button-primary" id="go" disabled>
+          <button type="submit" form="controls" class="btn btn-primary" id="go" disabled>
             <span class="spinner" aria-hidden="true"></span>
             <span class="go-label">Generate caption</span>
           </button>
-          <p class="error" id="error" role="alert" hidden></p>
         </div>
+        <p class="error" id="error" role="alert" hidden></p>
 
-        <section class="result" id="result" aria-live="polite" aria-busy="false" aria-label="Caption" hidden>
-          <div class="captions" id="captions"></div>
-          <p class="meta" id="meta"></p>
-          <label class="switch" id="attn-row" hidden>
-            <input type="checkbox" role="switch" id="attn">
-            <span class="track" aria-hidden="true"></span>
-            <span>Show where it looked</span>
-          </label>
-        </section>
+        <div class="result-live" id="result" aria-live="polite" aria-busy="false"></div>
       </div>
-    </main>
+    </section>
 
-    <footer class="footer">
-      <p>CSE 466 · Python Project Development · Fall 2026 · Syed Nazmus Sakib, Atif Al Tahiat, MD. Sadman, Mushfiqur Raihan Arnab</p>
-    </footer>
+    <section class="sec" id="how">
+      <div class="sec-head"><h2 class="label">How it works</h2></div>
+      <div class="grid4">
+        <div class="item"><span class="num">01</span><div><h3>It looks.</h3><p>A ResNet-50, pretrained on ImageNet and kept frozen, turns the photo into 49 regions of 2,048 numbers each.</p></div></div>
+        <div class="item"><span class="num">02</span><div><h3>It attends.</h3><p>Before each word, the Transformer decides which regions matter. Switch on “Show where it looked” to see it.</p></div></div>
+        <div class="item"><span class="num">03</span><div><h3>It writes.</h3><p>Beam search keeps the three most likely sentences at every step and returns the best one.</p></div></div>
+        <div class="item"><span class="num">04</span><div><h3>In two languages.</h3><p>English decoders learned from Flickr8k captions, Bangla decoders from BAN-Cap, on the same 6,000 training photos.</p></div></div>
+      </div>
+    </section>
+
+    {% if metrics %}
+    <section class="sec" id="results">
+      <div class="sec-head">
+        <h2 class="label">Results</h2>
+        {% if metrics.test_photos %}<span class="meta">{{ "{:,}".format(metrics.test_photos) }} unseen test photos</span>{% endif %}
+      </div>
+      <div class="results">
+        <div>
+          {% if metrics.lede %}
+          <p class="lede">The {{ metrics.lede.model }} scored <b>{{ metrics.lede.cider }} CIDEr</b> in English{% if metrics.lede.versus %}, {{ metrics.lede.versus }} a baseline that copies the caption of the most similar training photo{% endif %}.</p>
+          {% endif %}
+          <p class="lede-note">CIDEr rewards captions that agree with what most people wrote. Higher is better.</p>
+        </div>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th scope="col">Model</th><th scope="col">BLEU-4</th><th scope="col">ROUGE-L</th><th scope="col">CIDEr</th></tr></thead>
+            <tbody>
+              {% for r in metrics.rows %}
+              <tr{% if r.best %} class="best"{% endif %}>
+                <td>{{ r.name }}{% if r.model == "nearest" %}<small>Baseline, English</small>{% elif r.lang == "bn" %}<small lang="bn">বাংলা</small>{% else %}<small>English</small>{% endif %}</td>
+                {% if r.scores %}
+                <td>{{ "%.3f"|format(r.scores.bleu4) }}</td><td>{{ "%.3f"|format(r.scores.rougeL) }}</td><td>{{ "%.3f"|format(r.scores.cider) }}</td>
+                {% else %}
+                <td class="pending" colspan="3">training</td>
+                {% endif %}
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+    {% endif %}
+
+    <section class="sec" aria-labelledby="good-label">
+      <div class="sec-head"><h2 class="label" id="good-label">Good to know</h2></div>
+      <div class="grid3">
+        <div class="item plain"><div><h3>Your photo stays private.</h3><p>It is processed in memory and never saved or logged.</p></div></div>
+        <div class="item plain"><div><h3>It knows everyday scenes.</h3><p>It learned from photos of people, animals and places. Screenshots, text and unusual objects get rough captions.</p></div></div>
+        <div class="item plain"><div><h3>Bangla is harder.</h3><p>One Bangla word takes many forms, so the model sees each form less often and makes more mistakes.</p></div></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span><b>Bilingual Image Caption Generation</b></span>
+    <span>CSE 466 · Python Project Development · Fall 2026</span>
+  </footer>
+</div>
+
+<template id="result-tpl">
+  <div class="result">
+    <div class="caps"></div>
+    <div class="meta-row">
+      <span class="meta"></span>
+      <label class="switch" hidden><input type="checkbox" role="switch" class="attn"> Show where it looked</label>
+    </div>
   </div>
+</template>
+<template id="cap-tpl">
+  <div class="cap-block">
+    <div class="cap-head"><p class="label"></p><button type="button" class="copy">Copy</button></div>
+    <p class="cap"></p>
+  </div>
+</template>
 
-  <template id="caption-tpl">
-    <article class="caption">
-      <div class="caption-head">
-        <h2 class="label caption-lang"></h2>
-        <button type="button" class="copy">
-          <svg class="icon icon-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
-          <svg class="icon icon-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
-          <span class="copy-label">Copy</span>
-        </button>
-      </div>
-      <p class="caption-text"></p>
-    </article>
-  </template>
-
-  <script id="availability" type="application/json">{{ availability|tojson }}</script>
+<script id="page-data" type="application/json">{{ {"availability": availability, "beam": beam}|tojson }}</script>
 </body>
 </html>

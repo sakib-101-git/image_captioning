@@ -67,6 +67,38 @@ def list_samples(folder):
     return items
 
 
+MODEL_NAMES = {"transformer": "Transformer", "lstm": "LSTM", "nearest": "Nearest photo"}
+
+
+def load_metrics(models_dir):
+    """View model for the Results section from models/metrics.json, or None when the file is missing."""
+    try:
+        data = json.loads((models_dir / "metrics.json").read_text(encoding="utf-8"))
+        scores = {(r["model"], r["lang"]): r for r in data.get("rows", [])}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    rows = []
+    for model, lang in [("transformer", "en"), ("lstm", "en"), ("transformer", "bn"), ("lstm", "bn"), ("nearest", "en")]:
+        r = scores.get((model, lang))
+        if model == "nearest" and r is None:
+            continue
+        rows.append({"model": model, "lang": lang, "name": MODEL_NAMES[model], "scores": r})
+    english = [r for r in rows if r["lang"] == "en" and r["model"] != "nearest" and r["scores"]]
+    best = max(english, key=lambda r: r["scores"]["cider"], default=None)
+    for r in rows:
+        r["best"] = r is best
+    lede = None
+    if best:
+        cider = best["scores"]["cider"]
+        lede = {"model": best["name"], "cider": f"{cider:.3f}", "versus": None}
+        base = scores.get(("nearest", "en"))
+        if base and base.get("cider"):
+            ratio = cider / base["cider"]
+            lede["versus"] = ("about twice" if 1.75 <= ratio < 2.25 else
+                              "about three times" if 2.75 <= ratio < 3.25 else f"{ratio:.1f} times")
+    return {"rows": rows, "lede": lede, "test_photos": data.get("test_photos"), "decoding": data.get("decoding", "beam 3")}
+
+
 def availability():
     """{"transformer": {"en": True, "bn": False}, ...} from the files on disk (nothing is loaded)."""
     av = inference.available()
@@ -92,7 +124,8 @@ def create_app(test_config=None):
 
     @app.get("/")
     def index():
-        return render_template("index.html", availability=availability(), samples=samples())
+        return render_template("index.html", availability=availability(), samples=samples(),
+                               metrics=load_metrics(config.MODELS_DIR), beam=config.BEAM_SIZE)
 
     @app.get("/healthz")
     def healthz():

@@ -3,13 +3,17 @@
     python scripts/export_models.py --src ../checkpoints --dst models
 
 Reads   <src>/{kind}_{lang}_best.pt     (*_last.pt files are ignored)
+        <src>/results_*.csv             test scores written by the notebooks (whichever exist)
 Writes  <dst>/{kind}_{lang}.pt          {"kind", "lang", "cfg", "itos", "max_words", "model"}  float16
         <dst>/encoder_resnet50.pt       ResNet-50 IMAGENET1K_V1 without avgpool/fc, float16
+        <dst>/metrics.json              beam-search BLEU-4, ROUGE-L, CIDEr per model and language
 
 Every model is rebuilt and loaded with strict=True before it is written, so a checkpoint that
 does not match the architecture fails here and not in the app. Re-run after (re)training.
 """
 import argparse
+import csv
+import json
 import re
 import sys
 from pathlib import Path
@@ -25,6 +29,10 @@ from captioner.models import build                # noqa: E402
 ARCH_KEYS = {"lstm": ("embed_dim", "hidden_dim", "dropout"),
              "transformer": ("d_model", "n_heads", "n_layers", "ff_dim", "dropout")}
 NAME = re.compile(r"^(lstm|transformer)_([a-z]{2})_best\.pt$")
+RESULTS = re.compile(r"^results_(?:(lstm|transformer)_)?(en|bn)\.csv$")   # not results_en_vs_bn.csv
+ROWS = {"transformer beam 3": "transformer", "lstm beam 3": "lstm", "nearest neighbour": "nearest"}
+COLUMNS = {"BLEU-4": "bleu4", "ROUGE-L": "rougeL", "CIDEr": "cider"}
+TEST_PHOTOS = 1000      # size of the Flickr8k test split used in notebooks 02 to 04
 
 
 def half(state):
@@ -71,6 +79,40 @@ def export_encoder(dst_dir, force):
     print(f"  {out.name:20s} ResNet-50 IMAGENET1K_V1 | {out.stat().st_size / 1e6:5.1f} MB")
 
 
+def export_metrics(src_dir, dst_dir):
+    """Collect beam-search scores from results_*.csv into metrics.json (only rows that exist)."""
+    rows = {}
+    for path in sorted(src_dir.glob("results_*.csv")):
+        m = RESULTS.match(path.name)
+        if not m:
+            continue
+        lang = m.group(2)
+        with open(path, newline="", encoding="utf-8") as f:
+            for rec in csv.DictReader(f):
+                name = (rec.get("") or next(iter(rec.values()))).strip().lower()
+                model = ROWS.get(name)
+                if model is None:
+                    continue
+                try:
+                    scores = {key: round(float(rec[col]), 3) for col, key in COLUMNS.items()}
+                except (KeyError, TypeError, ValueError):
+                    print(f"  {path.name}: '{name}' has missing scores, skipped")
+                    continue
+                rows[(model, lang)] = {"model": model, "lang": lang, **scores, "source": path.name}
+    if not rows:
+        print("  metrics.json        no results_*.csv found, not written")
+        return
+    order = [("transformer", "en"), ("lstm", "en"), ("transformer", "bn"), ("lstm", "bn"), ("nearest", "en"), ("nearest", "bn")]
+    data = {"test_photos": TEST_PHOTOS, "decoding": "beam 3",
+            "rows": [rows[k] for k in order if k in rows]}
+    out = dst_dir / "metrics.json"
+    tmp = out.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(out)
+    have = ", ".join(f"{r['model']}/{r['lang']} {r['cider']:.3f}" for r in data["rows"])
+    print(f"  metrics.json        CIDEr: {have}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--src", type=Path, default=Path("../checkpoints"))
@@ -88,6 +130,7 @@ def main():
     for src in sorted(args.src.glob("*_best.pt")):
         if NAME.match(src.name):
             found.add(export_decoder(src, args.dst))
+    export_metrics(args.src, args.dst)
     skipped = sorted(p.name for p in args.src.glob("*_last.pt"))
     if skipped:
         print(f"  skipped {len(skipped)} *_last.pt file(s): {', '.join(skipped)}")

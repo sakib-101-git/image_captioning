@@ -1,4 +1,5 @@
 import io
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -232,3 +233,63 @@ def test_index_has_csp_and_availability(client, monkeypatch):
     html = r.get_data(as_text=True)
     assert '"transformer": {"bn": false, "en": true}' in html or '"transformer": {"en": true, "bn": false}' in html
     assert 'class="samples"' not in html                       # samples row hidden while the folder is empty
+
+
+# --------------------------------------------------------------------------- results section and metrics.json
+
+METRICS = {"test_photos": 1000, "decoding": "beam 3", "rows": [
+    {"model": "transformer", "lang": "en", "bleu4": 0.193, "rougeL": 0.453, "cider": 0.493},
+    {"model": "lstm", "lang": "en", "bleu4": 0.196, "rougeL": 0.449, "cider": 0.472},
+    {"model": "nearest", "lang": "en", "bleu4": 0.084, "rougeL": 0.344, "cider": 0.246},
+]}
+
+
+def test_page_with_metrics(client, monkeypatch, tmp_path):
+    import json
+    (tmp_path / "metrics.json").write_text(json.dumps(METRICS))
+    monkeypatch.setattr(config, "MODELS_DIR", tmp_path)
+    html = client.get("/").get_data(as_text=True)
+    assert 'id="results"' in html and 'href="#results"' in html
+    assert "The Transformer scored <b>0.493 CIDEr</b> in English, about twice a baseline" in html
+    assert "1,000 unseen test photos" in html
+    assert html.count('class="pending"') == 2                  # both Bangla rows: "training"
+    assert '<tr class="best">' in html and "0.246" in html
+
+
+def test_page_without_metrics(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "MODELS_DIR", tmp_path)          # no metrics.json here
+    r = client.get("/")
+    html = r.get_data(as_text=True)
+    assert r.status_code == 200
+    assert 'id="results"' not in html and 'href="#results"' not in html
+    assert 'id="how"' in html and "Good to know" in html
+
+
+def test_page_with_broken_metrics(client, monkeypatch, tmp_path):
+    (tmp_path / "metrics.json").write_text("{not json")
+    monkeypatch.setattr(config, "MODELS_DIR", tmp_path)
+    r = client.get("/")
+    assert r.status_code == 200 and 'id="results"' not in r.get_data(as_text=True)
+
+
+def test_export_metrics_reads_results_csvs(tmp_path):
+    import json
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+    import export_models
+    src, dst = tmp_path / "ck", tmp_path / "models"
+    src.mkdir(); dst.mkdir()
+    (src / "results_transformer_en.csv").write_text(
+        ",BLEU-1,BLEU-2,BLEU-3,BLEU-4,METEOR,ROUGE-L,CIDEr\n"
+        "Transformer greedy,0.594,0.409,0.271,0.176,0.194,0.45,0.467\n"
+        "Transformer beam 3,0.615,0.428,0.289,0.193,0.196,0.453,0.493\n")
+    (src / "results_bn.csv").write_text(
+        ",BLEU-1,BLEU-2,BLEU-3,BLEU-4,ROUGE-L,CIDEr\n"
+        "Nearest neighbour,0.297,0.141,0.067,0.034,0.235,0.141\n"
+        "LSTM beam 3,0.477,0.287,0.161,0.09,0.349,0.295\n")
+    (src / "results_en_vs_bn.csv").write_text("model,language,BLEU-1,BLEU-4,ROUGE-L,CIDEr\nLSTM beam 3,English,1,1,1,1\n")
+    export_models.export_metrics(src, dst)
+    data = json.loads((dst / "metrics.json").read_text())
+    got = {(r["model"], r["lang"]): (r["bleu4"], r["rougeL"], r["cider"]) for r in data["rows"]}
+    assert got == {("transformer", "en"): (0.193, 0.453, 0.493), ("lstm", "bn"): (0.09, 0.349, 0.295),
+                   ("nearest", "bn"): (0.034, 0.235, 0.141)}
