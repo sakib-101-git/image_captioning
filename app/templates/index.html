@@ -2,11 +2,125 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Bilingual Image Caption Generation</title>
+  <meta name="description" content="Describe any photo in English and Bangla.">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#F4F0E8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1B1A17" media="(prefers-color-scheme: dark)">
+  <link rel="icon" href="{{ url_for('static', filename='favicon.svg') }}" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500&family=Newsreader:opsz,wght@6..72,400&family=Noto+Serif+Bengali:wght@400&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Bengali:wght@400;500&display=swap&text=%E0%A6%AC%E0%A6%BE%E0%A6%82%E0%A6%B2%E0%A6%BE">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+  <script type="module" src="{{ url_for('static', filename='js/app.js') }}"></script>
 </head>
 <body>
-  <h1>Bilingual Image Caption Generation</h1>
-  <p>Describe any photo in English and <span lang="bn">বাংলা</span>.</p>
+  <div class="page">
+    <header class="masthead">
+      <h1>Bilingual Image Caption Generation</h1>
+      <p class="subtitle">Describe any photo in English and <span lang="bn">বাংলা</span>.</p>
+    </header>
+
+    <main class="layout">
+      <div class="col col-photo">
+        <div class="stage" id="stage" data-state="empty">
+          <div class="dropzone" id="dropzone">
+            <button type="button" class="button-secondary" id="pick">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4.5 4.5M12 4l4.5 4.5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+              <span>Upload photo</span>
+            </button>
+          </div>
+          <figure class="frame" id="frame" hidden>
+            <img id="photo" alt="">
+            <canvas id="heat" aria-hidden="true"></canvas>
+          </figure>
+          <input type="file" id="file" accept="image/*" class="visually-hidden" tabindex="-1" aria-hidden="true">
+        </div>
+        <div class="photo-actions" id="photo-actions" hidden>
+          <button type="button" class="link" id="replace">Replace</button>
+        </div>
+
+        {% if samples %}
+        <section class="samples" aria-labelledby="samples-label">
+          <h2 class="label" id="samples-label">Or try a sample</h2>
+          <ul class="sample-row">
+            {% for s in samples %}
+            <li>
+              <button type="button" class="sample" data-id="{{ s.id }}" data-url="{{ s.url }}" data-alt="{{ s.alt }}" aria-label="{{ s.alt }}" aria-pressed="false">
+                <img src="{{ s.url }}" alt="" loading="lazy" decoding="async" width="72" height="72">
+              </button>
+            </li>
+            {% endfor %}
+          </ul>
+        </section>
+        {% endif %}
+      </div>
+
+      <div class="col col-side">
+        <form class="controls" id="controls" novalidate>
+          <fieldset class="field">
+            <legend class="label">Language</legend>
+            <div class="seg">
+              <input type="radio" name="lang" id="lang-en" value="en">
+              <label for="lang-en">English<span class="soon">soon</span></label>
+              <input type="radio" name="lang" id="lang-bn" value="bn">
+              <label for="lang-bn"><span lang="bn">বাংলা</span><span class="soon">soon</span></label>
+              <input type="radio" name="lang" id="lang-both" value="both" checked>
+              <label for="lang-both">Both<span class="soon">soon</span></label>
+            </div>
+          </fieldset>
+          <fieldset class="field">
+            <legend class="label">Model</legend>
+            <div class="seg">
+              <input type="radio" name="model" id="model-transformer" value="transformer" checked>
+              <label for="model-transformer">Transformer<span class="soon">soon</span></label>
+              <input type="radio" name="model" id="model-lstm" value="lstm">
+              <label for="model-lstm">LSTM<span class="soon">soon</span></label>
+            </div>
+          </fieldset>
+        </form>
+
+        <div class="action" id="action">
+          <button type="submit" form="controls" class="button-primary" id="go" disabled>
+            <span class="spinner" aria-hidden="true"></span>
+            <span class="go-label">Generate caption</span>
+          </button>
+          <p class="error" id="error" role="alert" hidden></p>
+        </div>
+
+        <section class="result" id="result" aria-live="polite" aria-busy="false" aria-label="Caption" hidden>
+          <div class="captions" id="captions"></div>
+          <p class="meta" id="meta"></p>
+          <label class="switch" id="attn-row" hidden>
+            <input type="checkbox" role="switch" id="attn">
+            <span class="track" aria-hidden="true"></span>
+            <span>Show where it looked</span>
+          </label>
+        </section>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <p>CSE 466 · Python Project Development · Fall 2026 · Syed Nazmus Sakib, Atif Al Tahiat, MD. Sadman, Mushfiqur Raihan Arnab</p>
+    </footer>
+  </div>
+
+  <template id="caption-tpl">
+    <article class="caption">
+      <div class="caption-head">
+        <h2 class="label caption-lang"></h2>
+        <button type="button" class="copy">
+          <svg class="icon icon-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+          <svg class="icon icon-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
+          <span class="copy-label">Copy</span>
+        </button>
+      </div>
+      <p class="caption-text"></p>
+    </article>
+  </template>
+
+  <script id="availability" type="application/json">{{ availability|tojson }}</script>
 </body>
 </html>

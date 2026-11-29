@@ -32,6 +32,10 @@ MESSAGES = {
     "method": "That action is not allowed here.",
 }
 
+CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self' https://fonts.googleapis.com; "
+       "font-src https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; object-src 'none'; "
+       "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+
 log = logging.getLogger(__name__)
 
 
@@ -189,6 +193,8 @@ def create_app(test_config=None):
         resp.headers.setdefault("Referrer-Policy", "same-origin")
         if request.path.startswith("/api/"):
             resp.headers.setdefault("Cache-Control", "no-store")
+        if resp.mimetype == "text/html":
+            resp.headers.setdefault("Content-Security-Policy", CSP)
         return resp
 
     return app

@@ -222,3 +222,13 @@ def test_large_photo_and_png(client, require_model):
     big = image_bytes("PNG", size=(4000, 3000))
     r = post(client, image=big, filename="scan.png", lang="en", model="lstm")
     assert r.status_code == 200
+
+
+def test_index_has_csp_and_availability(client, monkeypatch):
+    av = {(k, l): l == "en" for k in config.KINDS for l in config.LANGS}
+    monkeypatch.setattr(inference, "available", lambda: av)
+    r = client.get("/")
+    assert "script-src 'self'" in r.headers["Content-Security-Policy"]
+    html = r.get_data(as_text=True)
+    assert '"transformer": {"bn": false, "en": true}' in html or '"transformer": {"en": true, "bn": false}' in html
+    assert 'class="samples"' not in html                       # samples row hidden while the folder is empty
