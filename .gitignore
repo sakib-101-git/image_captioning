@@ -4,3 +4,10 @@ checkpoints/
 *.zip
 .ipynb_checkpoints/
 __pycache__/
+
+# AI assistant setup (local only)
+app/CLAUDE.md
+app/.claude/
+.claude/
+CLAUDE.md
+docs/ui_master_prompt.md
