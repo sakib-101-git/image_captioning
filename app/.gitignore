@@ -1,0 +1,10 @@
+# exported weights: never commit (published separately at deploy time)
+models/
+*.pt
+*.pth
+
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.env
