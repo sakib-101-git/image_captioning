@@ -11,3 +11,5 @@ app/.claude/
 .claude/
 CLAUDE.md
 docs/ui_master_prompt.md
+docs/ui_reference.html
+app/test_photos/
