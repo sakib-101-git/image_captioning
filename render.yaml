@@ -1,0 +1,14 @@
+# Render Blueprint (Render reads this file from the repository root).
+# One free web service built from app/Dockerfile. Deploy steps: app/README.md, "Deploy".
+services:
+  - type: web
+    name: bilingual-captions
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerContext: ./app
+    dockerfilePath: ./app/Dockerfile
+    healthCheckPath: /healthz
+    envVars:
+      - key: CAPTION_THREADS
+        value: "1"
