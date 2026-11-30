@@ -8,7 +8,7 @@
 FROM python:3.14-slim AS weights
 ARG MODEL_REPO=hugSakib/bilingual-captions-onnx
 # Full 40-character commit sha of MODEL_REPO (README: "Deploy", step 2).
-ARG MODEL_REVISION=REPLACE_WITH_COMMIT_SHA
+ARG MODEL_REVISION=707a7b758df4c7161692a9566cf9302bb89afc7d
 RUN pip install --no-cache-dir huggingface_hub==2.4.0
 RUN if [ "${#MODEL_REVISION}" -ne 40 ]; then \
         echo "MODEL_REVISION must be the full 40-character commit sha of $MODEL_REPO" >&2; exit 1; fi \
