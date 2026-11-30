@@ -16,6 +16,8 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from . import config
 from .config import END, PAD, START, UNK
 
+ort.disable_telemetry_events()          # nothing about this server's use leaves it
+
 try:                                    # HEIC/HEIF photos (iPhone), optional
     from pillow_heif import register_heif_opener
     register_heif_opener()
