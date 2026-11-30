@@ -1,6 +1,7 @@
 # Only what the server needs goes into the image. Models come from the Hub (see Dockerfile).
 models/
 scripts/
+hub/
 tests/
 test_photos/
 requirements-dev.txt
