@@ -45,6 +45,11 @@ RESULTS = re.compile(r"^results_(?:(lstm|transformer)_)?(en|bn)\.csv$")   # not 
 ROWS = {"transformer beam 3": "transformer", "lstm beam 3": "lstm", "nearest neighbour": "nearest"}
 COLUMNS = {"BLEU-4": "bleu4", "ROUGE-L": "rougeL", "CIDEr": "cider"}
 TEST_PHOTOS = 1000      # size of the Flickr8k test split used in notebooks 02 to 04
+PT_ENCODER = "encoder_resnet50.pt"
+
+
+def pt_file(kind, lang):
+    return f"{kind}_{lang}.pt"
 
 
 def full(state):
@@ -74,7 +79,7 @@ def export_decoder(src, dst_dir):
     model = build(kind, len(ck["itos"]), cfg)
     model.load_state_dict(ck["model"], strict=True)          # proves the weights fit the architecture
 
-    out = dst_dir / config.model_file(kind, lang)
+    out = dst_dir / pt_file(kind, lang)
     save_atomic({"kind": kind, "lang": lang, "cfg": cfg, "itos": list(ck["itos"]),
                  "max_words": int(ck["max_words"]), "model": half(model.state_dict())}, out)
     epoch = ck.get("epoch", "?")
@@ -85,7 +90,7 @@ def export_decoder(src, dst_dir):
 
 
 def export_encoder(dst_dir, force):
-    out = dst_dir / config.ENCODER_FILE
+    out = dst_dir / PT_ENCODER
     if out.exists() and not force:
         print(f"  {out.name:20s} already there ({out.stat().st_size / 1e6:.1f} MB), use --force-encoder to redo")
         return
@@ -194,7 +199,7 @@ def export_onnx(dst_dir):
     """Every .pt in dst_dir -> ONNX, using the float16 weights cast to float32 (what the torch app ran)."""
     torch.backends.mha.set_fastpath_enabled(False)       # the fused attention kernel has no ONNX form
     torch.manual_seed(0)
-    pt = dst_dir / config.ENCODER_FILE
+    pt = dst_dir / PT_ENCODER
     if not pt.exists():
         raise SystemExit(f"{pt} not found: run without --onnx-only first")
     trunk = nn.Sequential(*list(torchvision.models.resnet50(weights=None).children())[:-2])
@@ -205,7 +210,7 @@ def export_onnx(dst_dir):
     B, T = torch.export.Dim("B", min=1, max=16), torch.export.Dim("T", min=1, max=64)
     for kind in config.KINDS:
         for lang in config.LANGS:
-            pt = dst_dir / config.model_file(kind, lang)
+            pt = dst_dir / pt_file(kind, lang)
             if not pt.exists():
                 continue
             ck = torch.load(pt, map_location="cpu", weights_only=True)

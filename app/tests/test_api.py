@@ -1,4 +1,5 @@
 import io
+import sys
 from pathlib import Path
 
 import pytest
@@ -275,6 +276,7 @@ def test_page_with_broken_metrics(client, monkeypatch, tmp_path):
 def test_export_metrics_reads_results_csvs(tmp_path):
     import json
     import sys
+    pytest.importorskip("torch", reason="the export script needs torch (requirements-dev.txt)")
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
     import export_models
     src, dst = tmp_path / "ck", tmp_path / "models"
@@ -293,3 +295,27 @@ def test_export_metrics_reads_results_csvs(tmp_path):
     got = {(r["model"], r["lang"]): (r["bleu4"], r["rougeL"], r["cider"]) for r in data["rows"]}
     assert got == {("transformer", "en"): (0.193, 0.453, 0.493), ("lstm", "bn"): (0.09, 0.349, 0.295),
                    ("nearest", "bn"): (0.034, 0.235, 0.141)}
+
+
+# --------------------------------------------------------------------------- ONNX server: no torch, bounded memory
+
+def test_server_does_not_import_torch():
+    import subprocess
+    code = ("import sys; from app import create_app; create_app(); "
+            "assert not {'torch', 'torchvision'} & set(sys.modules), 'torch was imported'")
+    r = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parent.parent,
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_at_most_two_decoders_in_memory(client, require_model, monkeypatch):
+    for kind in config.KINDS:
+        require_model(kind, "en", "bn")
+    monkeypatch.setattr(inference, "_decoders", type(inference._decoders)())
+    order = [("transformer", "en"), ("lstm", "bn"), ("transformer", "bn"), ("lstm", "en"), ("lstm", "bn")]
+    for kind, lang in order:
+        r = post(client, image=photo(), lang=lang, model=kind)
+        assert r.status_code == 200, r.get_json()
+        assert len(inference.loaded()) <= config.MAX_DECODERS
+        assert inference.loaded()[-1] == (kind, lang)
+    assert inference.loaded() == [("lstm", "en"), ("lstm", "bn")]

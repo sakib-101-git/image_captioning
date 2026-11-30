@@ -1,8 +1,8 @@
---extra-index-url https://download.pytorch.org/whl/cpu
-torch==2.15.0
-torchvision==0.29.2
+# What the server needs (no torch: the models run with ONNX Runtime).
+# Development, export and tests: pip install -r requirements-dev.txt
+onnxruntime==1.32.0
+numpy==2.5.4
 Pillow==13.0.0
-pillow-heif
+pillow-heif==1.9.0
 Flask==3.1.3
 gunicorn==27.0.1
-pytest==9.2.0

@@ -1,21 +1,20 @@
-"""Load the exported models once, preprocess photos and generate captions.
+"""Load the exported ONNX models lazily, preprocess photos and generate captions (numpy + ONNX Runtime, no torch).
 
-Decoding (greedy, beam search) follows notebooks/04_bangla_train_evaluate.ipynb.
+Decoding (greedy, beam search) follows notebooks/04_bangla_train_evaluate.ipynb, step for step.
 Images are only ever held in memory.
 """
 import io
+import json
 import threading
 import time
+from collections import OrderedDict, namedtuple
 
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-import torchvision
+import numpy as np
+import onnxruntime as ort
 from PIL import Image, ImageOps, UnidentifiedImageError
-from torchvision import transforms
 
 from . import config
-from .models import END, PAD, START, UNK, build
+from .config import END, PAD, START, UNK
 
 try:                                    # HEIC/HEIF photos (iPhone), optional
     from pillow_heif import register_heif_opener
@@ -23,14 +22,11 @@ try:                                    # HEIC/HEIF photos (iPhone), optional
 except ImportError:
     pass
 
-DEVICE = "cpu"
 BLOCKED = [PAD, START, UNK]
+MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
-TFM = transforms.Compose([
-    transforms.Resize((224, 224)),
-    transforms.ToTensor(),
-    transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
-])
+Decoder = namedtuple("Decoder", "kind sessions itos max_words")
 
 
 class ImageError(ValueError):
@@ -68,62 +64,65 @@ def open_image(data):
 
 
 def preprocess(im):
-    """PIL RGB image -> (1, 3, 224, 224) tensor, exactly as in training."""
-    return TFM(im).unsqueeze(0)
+    """PIL RGB image -> (1, 3, 224, 224) float32, exactly as in training
+    (torchvision Resize((224, 224)) on a PIL image is a PIL bilinear resize; then ToTensor and Normalize)."""
+    a = np.asarray(im.resize((224, 224), Image.BILINEAR), dtype=np.float32) / np.float32(255)
+    return ((a - MEAN) / STD).transpose(2, 0, 1)[None]
 
 
 # --------------------------------------------------------------------------- loading
 
 _lock = threading.Lock()        # one inference at a time; also guards lazy loading
-_cache = {}
+_cache = {}                     # "encoder" -> session
+_decoders = OrderedDict()       # (kind, lang) -> Decoder, least recently used first
 
 
 def available():
     """{(kind, lang): bool} from the files on disk, without loading anything."""
-    has_encoder = (config.MODELS_DIR / config.ENCODER_FILE).exists()
-    return {(k, l): has_encoder and (config.MODELS_DIR / config.model_file(k, l)).exists()
+    has_encoder = (config.MODELS_DIR / config.ONNX_ENCODER).exists()
+    return {(k, l): has_encoder and all((config.MODELS_DIR / f).exists() for f in config.onnx_files(k, l))
             for k in config.KINDS for l in config.LANGS}
 
 
-def _setup_torch():
-    if "_torch" not in _cache:
-        torch.set_num_threads(config.NUM_THREADS)
-        _cache["_torch"] = True
-
-
-def _to_float32(state):
-    return {k: v.float() if v.is_floating_point() else v for k, v in state.items()}
+def _session(path):
+    so = ort.SessionOptions()
+    so.intra_op_num_threads = config.NUM_THREADS
+    so.inter_op_num_threads = 1
+    so.enable_cpu_mem_arena = False                                 # give memory back between requests
+    so.add_session_config_entry("session.disable_prepacking", "1")  # no second, repacked copy of the weights
+    so.log_severity_level = 3
+    return ort.InferenceSession(str(path), so, providers=["CPUExecutionProvider"])
 
 
 def _get_encoder():
     if "encoder" not in _cache:
-        _setup_torch()
-        resnet = torchvision.models.resnet50(weights=None)
-        encoder = nn.Sequential(*list(resnet.children())[:-2])
-        state = torch.load(config.MODELS_DIR / config.ENCODER_FILE, map_location=DEVICE, weights_only=True)
-        encoder.load_state_dict(_to_float32(state))
-        encoder.eval().requires_grad_(False)
-        _cache["encoder"] = encoder
+        _cache["encoder"] = _session(config.MODELS_DIR / config.ONNX_ENCODER)
     return _cache["encoder"]
 
 
 def _get_decoder(kind, lang):
+    """Load on first use; keep at most config.MAX_DECODERS in memory, dropping the least recently used."""
     key = (kind, lang)
-    if key not in _cache:
-        path = config.MODELS_DIR / config.model_file(kind, lang)
-        if not path.exists():
-            raise ModelUnavailable(key)
-        _setup_torch()
-        ck = torch.load(path, map_location=DEVICE, weights_only=True)
-        model = build(ck["kind"], len(ck["itos"]), ck["cfg"])
-        model.load_state_dict(_to_float32(ck["model"]))
-        model.eval().requires_grad_(False)
-        _cache[key] = (model, ck["itos"], ck["max_words"])
-    return _cache[key]
+    if key in _decoders:
+        _decoders.move_to_end(key)
+        return _decoders[key]
+    files = [config.MODELS_DIR / f for f in config.onnx_files(kind, lang)]
+    if not all(f.exists() for f in files):
+        raise ModelUnavailable(key)
+    while len(_decoders) >= max(1, config.MAX_DECODERS):
+        _decoders.popitem(last=False)                   # frees that model's weights before loading the next
+    meta = json.loads(files[-1].read_text(encoding="utf-8"))
+    _decoders[key] = Decoder(kind, [_session(f) for f in files[:-1]], meta["itos"], meta["max_words"])
+    return _decoders[key]
 
 
-def warm_up(kinds=config.KINDS, langs=config.LANGS):
-    """Load everything that exists (optional; normally loading happens on first request)."""
+def loaded():
+    """What is in memory right now: (kind, lang) pairs, least recently used first."""
+    return list(_decoders)
+
+
+def warm_up(kinds=("transformer",), langs=config.LANGS):
+    """Load the encoder and the given decoders (optional; normally loading happens on first request)."""
     with _lock:
         _get_encoder()
         for k in kinds:
@@ -134,12 +133,10 @@ def warm_up(kinds=config.KINDS, langs=config.LANGS):
 
 # --------------------------------------------------------------------------- features
 
-@torch.inference_mode()
 def encode(x):
     """(1, 3, 224, 224) -> grid (49, 2048) for the Transformer, pooled (2048,) for the LSTM."""
-    fmap = _get_encoder()(x)                    # (1, 2048, 7, 7)
-    g = fmap.flatten(2).transpose(1, 2)         # (1, 49, 2048)
-    return g[0], g.mean(dim=1)[0]
+    grid, pooled = _get_encoder().run(None, {"pixels": x})
+    return grid[0], pooled[0]
 
 
 # --------------------------------------------------------------------------- decoding (notebook 04)
@@ -152,56 +149,66 @@ def to_words(seq, voc):
     return out
 
 
-def next_scores(model, kind, words, mem, state=None):
+def log_softmax(x):
+    x = x - x.max(axis=-1, keepdims=True)
+    return x - np.log(np.exp(x).sum(axis=-1, keepdims=True))
+
+
+def lstm_init(dec, f):
+    """Image vector(s) (B, 2048) -> first LSTM memory (h, c), each (1, B, H)."""
+    return tuple(dec.sessions[0].run(None, {"pooled": f}))
+
+
+def next_scores(dec, words, grid=None, state=None):
     # scores for the next word; LSTM carries a memory (state), the Transformer re-reads all words so far
-    if kind == "lstm":
-        logits, state = model.step(words[:, -1], state)
-        return logits, state
-    logits, _ = model.decode(words, mem)
-    return logits[:, -1], None
+    if dec.kind == "lstm":
+        logits, h, c = dec.sessions[1].run(None, {"word": words[:, -1], "h": state[0], "c": state[1]})
+        return logits, (h, c)
+    logits, _ = dec.sessions[0].run(None, {"words": words, "grid": grid})
+    return logits, None
 
 
-@torch.inference_mode()
-def greedy_ids(model, kind, f, max_words):
+def greedy_ids(dec, f, max_words):
     """Greedy decoding for one image; returns the word ids after <start>."""
-    f = f.unsqueeze(0).to(DEVICE)
-    words = torch.full((len(f), 1), START, device=DEVICE)
-    mem, state = (None, model.init_state(f)) if kind == "lstm" else (model.encode_image(f), None)
+    f = f[None]
+    words = np.full((1, 1), START, dtype=np.int64)
+    state = lstm_init(dec, f) if dec.kind == "lstm" else None
     for _ in range(max_words + 1):
-        logits, state = next_scores(model, kind, words, mem, state)
-        logits[:, BLOCKED] = -float("inf")
-        words = torch.cat([words, logits.argmax(-1, keepdim=True)], 1)
-        if words[0, -1].item() == END:          # single image: stop early, same result
+        logits, state = next_scores(dec, words, f, state)
+        logits[:, BLOCKED] = -np.inf
+        words = np.concatenate([words, logits.argmax(-1)[:, None].astype(np.int64)], 1)
+        if words[0, -1] == END:                 # single image: stop early, same result
             break
     return words[0, 1:].tolist()
 
 
-@torch.inference_mode()
-def beam_search_ids(model, kind, f, max_words, k=3):
+def beam_search_ids(dec, f, max_words, k=3):
     """Beam search with length normalisation for one image; returns the best sequence (starts with <start>)."""
-    f = f.unsqueeze(0).to(DEVICE)
-    if kind == "lstm":
-        h, c = model.init_state(f); mem = None
+    f = f[None]
+    if dec.kind == "lstm":
+        h, c = lstm_init(dec, f)
     else:
-        mem = model.encode_image(f); h = c = None
+        h = c = None
     beams, done = [([START], 0.0, h, c)], []
     for _ in range(max_words + 1):
-        words = torch.tensor([b[0] for b in beams], device=DEVICE)
-        if kind == "lstm":
-            state = (torch.cat([b[2] for b in beams], 1), torch.cat([b[3] for b in beams], 1))
-            logits, (h2, c2) = model.step(words[:, -1], state)
+        words = np.array([b[0] for b in beams], dtype=np.int64)
+        if dec.kind == "lstm":
+            state = (np.concatenate([b[2] for b in beams], 1), np.concatenate([b[3] for b in beams], 1))
+            logits, (h2, c2) = next_scores(dec, words, state=state)
         else:
-            logits, _ = model.decode(words, mem.expand(len(beams), -1, -1)); logits = logits[:, -1]
-        logits[:, BLOCKED] = -float("inf")
-        top_lp, top_w = F.log_softmax(logits, -1).topk(k, -1)
+            logits, _ = next_scores(dec, words, np.repeat(f, len(beams), 0))
+        logits[:, BLOCKED] = -np.inf
+        lp = log_softmax(logits)
+        top_w = np.argsort(-lp, axis=-1, kind="stable")[:, :k]       # like topk: best first
         cand = []
         for bi, (seq, score, _, _) in enumerate(beams):
             for j in range(k):
-                w, s = top_w[bi, j].item(), score + top_lp[bi, j].item()
+                w = int(top_w[bi, j])
+                s = score + float(lp[bi, w])
                 if w == END:
                     done.append((seq, s))
                 else:
-                    hh = (h2[:, bi:bi + 1], c2[:, bi:bi + 1]) if kind == "lstm" else (None, None)
+                    hh = (h2[:, bi:bi + 1], c2[:, bi:bi + 1]) if dec.kind == "lstm" else (None, None)
                     cand.append((seq + [w], s, *hh))
         if len(done) >= k or not cand:
             break
@@ -211,17 +218,15 @@ def beam_search_ids(model, kind, f, max_words, k=3):
     return max(done, key=lambda d: d[1] / len(d[0]))[0]
 
 
-@torch.inference_mode()
-def attention_maps(model, word_ids, grid):
+def attention_maps(dec, word_ids, grid):
     """Last decoder layer's cross-attention for each generated word: n lists of 49 floats in 0..1."""
     if not word_ids:
         return []
-    regions = model.encode_image(grid.unsqueeze(0))
-    words = torch.tensor([[START] + word_ids], device=DEVICE)
-    _, attn = model.decode(words, regions, want_attn=True)       # (1, n+1, 49); row t predicts word t+1
+    words = np.array([[START] + word_ids], dtype=np.int64)
+    _, attn = dec.sessions[0].run(None, {"words": words, "grid": grid[None]})   # (1, n+1, 49); row t predicts word t+1
     maps = attn[0, : len(word_ids)]
-    maps = maps / maps.max(dim=1, keepdim=True).values.clamp_min(1e-12)
-    return [[round(v, 4) for v in row] for row in maps.tolist()]
+    maps = maps / np.maximum(maps.max(axis=1, keepdims=True), 1e-12)
+    return [[round(float(v), 4) for v in row] for row in maps]
 
 
 # --------------------------------------------------------------------------- public entry point
@@ -240,18 +245,18 @@ def caption(im, langs=("en", "bn"), kind="transformer", attention=False, method=
         grid, pooled = encode(preprocess(im))
         captions, attn = {}, {}
         for lang in langs:
-            model, itos, max_words = _get_decoder(kind, lang)
+            dec = _get_decoder(kind, lang)
             f = pooled if kind == "lstm" else grid
             if method == "greedy":
-                ids = greedy_ids(model, kind, f, max_words)
+                ids = greedy_ids(dec, f, dec.max_words)
             else:
-                ids = beam_search_ids(model, kind, f, max_words, k=config.BEAM_SIZE)
+                ids = beam_search_ids(dec, f, dec.max_words, k=config.BEAM_SIZE)
             ids = [i for i in ids if i not in (PAD, START)]
             ids = ids[: ids.index(END)] if END in ids else ids
-            words = to_words(ids, itos)
+            words = to_words(ids, dec.itos)
             captions[lang] = " ".join(words)
             if attention and kind == "transformer":
-                attn[lang] = {"words": words, "maps": attention_maps(model, ids, grid)}
+                attn[lang] = {"words": words, "maps": attention_maps(dec, ids, grid)}
         ms = round((time.perf_counter() - t0) * 1000)
     out = {"captions": captions, "ms": ms}
     if attention and kind == "transformer":

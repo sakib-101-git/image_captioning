@@ -18,17 +18,12 @@ MAX_IMAGE_PIXELS = _env("CAPTION_MAX_IMAGE_PIXELS", 40_000_000, int)   # guards 
 
 BEAM_SIZE = _env("CAPTION_BEAM_SIZE", 3, int)
 NUM_THREADS = _env("CAPTION_THREADS", min(4, os.cpu_count() or 1), int)
+MAX_DECODERS = _env("CAPTION_MAX_DECODERS", 2, int)    # decoders kept in memory; the least recently used goes
 
 KINDS = ("transformer", "lstm")
 LANGS = ("en", "bn")
-ENCODER_FILE = "encoder_resnet50.pt"
 
-
-def model_file(kind, lang):
-    return f"{kind}_{lang}.pt"
-
-
-# ONNX files the server loads (written by scripts/export_models.py from the .pt files above)
+# ONNX files the server loads (written by scripts/export_models.py)
 PAD, START, END, UNK = 0, 1, 2, 3          # token ids; the same in every vocabulary
 ONNX_ENCODER = "encoder.onnx"
 
