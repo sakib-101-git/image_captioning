@@ -26,3 +26,14 @@ ENCODER_FILE = "encoder_resnet50.pt"
 
 def model_file(kind, lang):
     return f"{kind}_{lang}.pt"
+
+
+# ONNX files the server loads (written by scripts/export_models.py from the .pt files above)
+PAD, START, END, UNK = 0, 1, 2, 3          # token ids; the same in every vocabulary
+ONNX_ENCODER = "encoder.onnx"
+
+
+def onnx_files(kind, lang):
+    """Every file one decoder needs: its graph(s) plus a .json with the vocabulary and max_words."""
+    graphs = [f"lstm_{lang}_init.onnx", f"lstm_{lang}_step.onnx"] if kind == "lstm" else [f"{kind}_{lang}.onnx"]
+    return graphs + [f"{kind}_{lang}.json"]
