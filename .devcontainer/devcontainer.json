@@ -1,0 +1,19 @@
+{
+  // GitHub Codespaces / Dev Containers: runs the web app with ONNX Runtime (no torch).
+  // After the codespace is created, start the app with: app/run_demo.sh
+  "name": "Bilingual image captions",
+  "image": "mcr.microsoft.com/devcontainers/python:3-3.14",
+  "containerEnv": {
+    "HF_HUB_DISABLE_TELEMETRY": "1",
+    "ORT_DISABLE_TELEMETRY": "1"
+  },
+  // Same server packages and same pinned models as app/Dockerfile (see post-create.sh).
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+  "forwardPorts": [5000],
+  "portsAttributes": {
+    "5000": { "label": "Caption app" }
+  },
+  "customizations": {
+    "vscode": { "extensions": ["ms-python.python"] }
+  }
+}

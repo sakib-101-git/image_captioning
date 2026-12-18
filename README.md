@@ -117,6 +117,16 @@ flask --app app run          # http://127.0.0.1:5000
 
 The deployed app uses **ONNX Runtime** instead of PyTorch: the trained models are exported to ONNX, which cuts the server's memory from about 720 MiB to about 400 MiB so it fits a free 512 MB instance. The ONNX version gives the same captions as PyTorch on all 1,000 test photos. Uploaded photos are processed in memory and never stored.
 
+### Run in Codespaces
+
+1. On GitHub: **Code > Codespaces > Create codespace on main**.
+2. Wait for setup to finish. It installs the server packages (no PyTorch) and downloads the ONNX models (about 281 MB) from Hugging Face into `app/models`, pinned to the commit in `app/Dockerfile`. This takes a few minutes.
+3. In the terminal, run:
+   ```bash
+   app/run_demo.sh
+   ```
+4. Open the **Caption app** port (5000) from the **Ports** tab, or from the pop-up that appears.
+
 ## Built with
 
 Python, PyTorch, torchvision, NumPy, pandas, Matplotlib, pycocoevalcap, Jupyter, Flask, ONNX Runtime, Docker, Render, Hugging Face Hub, Kaggle.
